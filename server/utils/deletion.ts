@@ -1,5 +1,6 @@
 import { Resend } from 'resend'
 import type { H3Event } from 'h3'
+import { LIMITES, limiter } from './limites'
 
 /**
  * Demandes de suppression de données (RGPD, article 17).
@@ -33,6 +34,20 @@ export async function demanderSuppression(event: H3Event, email: string) {
 
   if (!contact) {
     await audit(event, 'deletion.requested', 'contact', null, { connu: false }, null)
+    return
+  }
+
+  // Limites par adresse puis globale. Au-delà, rien ne part et la réponse ne change pas :
+  // un refus visible révélerait que l'adresse figure dans la base.
+  const parEmail = await limiter('suppression-email', email, LIMITES.suppressionEmail)
+  if (!parEmail.ok) {
+    await audit(event, 'deletion.throttled', 'contact', contact.id, { regle: 'email' }, null)
+    return
+  }
+  const global = await limiter('suppression-global', '*', LIMITES.suppressionGlobal)
+  if (!global.ok) {
+    await audit(event, 'deletion.throttled', 'contact', contact.id, { regle: 'global' }, null)
+    console.warn('[suppression] plafond global atteint : envois de confirmation suspendus pour l’heure')
     return
   }
 

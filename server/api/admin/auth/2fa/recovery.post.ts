@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { currentAdmin, audit, consommerCodeRecuperation } from '../../../../utils/admin-auth'
 import { supabaseAdmin } from '../../../../utils/supabase'
+import { LIMITES, limiter, refusTropDeRequetes } from '../../../../utils/limites'
 
 const Body = z.object({ code: z.string().trim().min(8) }).strict()
 
@@ -14,6 +15,12 @@ export default defineEventHandler(async (event) => {
   if (!ctx) throw apiError(event, 'UNAUTHENTICATED', 'Connexion requise.')
   const parsed = Body.safeParse(await readBody(event).catch(() => null))
   if (!parsed.success) throw apiError(event, 'VALIDATION_ERROR', 'Code de récupération attendu.')
+  // Même compteur que le code TOTP : alterner les deux formulaires ne donne pas plus d'essais.
+  const limite = await limiter('2fa-compte', ctx.user.id, LIMITES.deuxFacteursCompte, { compterRefus: true })
+  if (!limite.ok) {
+    await audit(event, 'mfa.recovery.throttled', 'admin_user', ctx.user.id)
+    throw refusTropDeRequetes(event, limite.retryAfter)
+  }
   const ok = await consommerCodeRecuperation(ctx.user.id, parsed.data.code)
   if (!ok) {
     await audit(event, 'mfa.recovery.failed', 'admin_user', ctx.user.id)

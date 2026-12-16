@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { adminUserById, setAdminCookie, mfaExigee, audit, aalDuJeton } from '../../../utils/admin-auth'
 import { supabaseAnon } from '../../../utils/supabase'
+import { LIMITES, ipClient, limiter, refusTropDeRequetes } from '../../../utils/limites'
 
 const Body = z.object({ email: z.string().trim().email(), password: z.string().min(1) }).strict()
 const MAX_TENTATIVES = 5
@@ -16,6 +17,14 @@ export default defineEventHandler(async (event) => {
   const parsed = Body.safeParse(await readBody(event).catch(() => null))
   if (!parsed.success) throw apiError(event, 'VALIDATION_ERROR', 'Email et mot de passe requis.')
   const { email, password } = parsed.data
+
+  // Limite par IP, avant tout appel à Supabase. Le verrouillage par compte ci-dessous
+  // ne suffit pas : une IP peut essayer un mot de passe sur beaucoup d'adresses.
+  const parIp = await limiter('login-ip', ipClient(event), LIMITES.loginIp, { compterRefus: true })
+  if (!parIp.ok) {
+    await audit(event, 'login.throttled', 'admin_user', null, { email }, null)
+    throw refusTropDeRequetes(event, parIp.retryAfter)
+  }
 
   const { rows } = await db().query<{ id: string; status: string; failed_logins: number; locked_until: Date | null }>(
     `select id, status, failed_logins, locked_until from admin_user where email = $1`,

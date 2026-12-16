@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { currentAdmin, audit, genererCodesRecuperation, setAdminCookie } from '../../../../utils/admin-auth'
 import { supabaseAs } from '../../../../utils/supabase'
+import { LIMITES, limiter, refusTropDeRequetes } from '../../../../utils/limites'
 
 const Body = z.object({ code: z.string().trim().regex(/^\d{6}$/), factorId: z.string().optional() }).strict()
 
@@ -14,6 +15,11 @@ export default defineEventHandler(async (event) => {
   if (!ctx) throw apiError(event, 'UNAUTHENTICATED', 'Connexion requise.')
   const parsed = Body.safeParse(await readBody(event).catch(() => null))
   if (!parsed.success) throw apiError(event, 'VALIDATION_ERROR', 'Code à six chiffres attendu.')
+  const limite = await limiter('2fa-compte', ctx.user.id, LIMITES.deuxFacteursCompte, { compterRefus: true })
+  if (!limite.ok) {
+    await audit(event, 'mfa.verify.throttled', 'admin_user', ctx.user.id)
+    throw refusTropDeRequetes(event, limite.retryAfter)
+  }
   const sb = supabaseAs(ctx.accessToken)
 
   let factorId = parsed.data.factorId

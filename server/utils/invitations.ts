@@ -2,6 +2,7 @@ import { Resend } from 'resend'
 import type { H3Event } from 'h3'
 import { supabaseAdmin } from './supabase'
 import { ROLE_LABEL, type AdminRole, audit } from './admin-auth'
+import { LIMITES, limiter } from './limites'
 
 export const INVITATION_JOURS = 7
 
@@ -27,6 +28,14 @@ export async function creerInvitation(event: H3Event, input: InvitationInput, in
   // reposerait le mot de passe et réactiverait le compte hors des gardes de A10.
   const existant = await db().query(`select 1 from admin_user where email = $1 and status <> 'invited'`, [input.email])
   if (existant.rowCount) throw apiError(event, 'DUPLICATE_SUBMISSION', 'Un compte existe déjà pour cette adresse.')
+  // Route réservée aux admins, mais un compte admin compromis ou un double clic ne doivent
+  // pas produire une série d'emails vers la même adresse.
+  const limite = await limiter('invitation-email', input.email.toLowerCase(), LIMITES.invitationEmail)
+  if (!limite.ok) {
+    const minutes = Math.ceil(limite.retryAfter / 60)
+    setResponseHeader(event, 'Retry-After', limite.retryAfter)
+    throw apiError(event, 'RATE_LIMITED', `Une invitation vient déjà de partir vers cette adresse. Réessayez dans ${minutes} minute${minutes > 1 ? 's' : ''}.`)
+  }
   const token = newToken()
   const row = await tx(async (c) => {
     await c.query(`update admin_invitation set status = 'revoked' where email = $1 and status = 'pending'`, [input.email])

@@ -15,6 +15,7 @@ export type ApiErrorCode =
   | 'LAST_ADMIN_GUARD'
   | 'INVITATION_EXPIRED'
   | 'ACCOUNT_LOCKED'
+  | 'RATE_LIMITED'
 
 const STATUS: Record<ApiErrorCode, number> = {
   INVALID_ANSWER: 422,
@@ -30,6 +31,7 @@ const STATUS: Record<ApiErrorCode, number> = {
   LAST_ADMIN_GUARD: 409,
   INVITATION_EXPIRED: 410,
   ACCOUNT_LOCKED: 423,
+  RATE_LIMITED: 429,
 }
 
 /**

@@ -2,6 +2,7 @@ import { Resend } from 'resend'
 import type { H3Event } from 'h3'
 import { supabaseAdmin } from './supabase'
 import { audit, verifierMotDePasse } from './admin-auth'
+import { LIMITES, limiter } from './limites'
 
 /**
  * Réinitialisation du mot de passe administrateur (PLAN.md §10.5, question ouverte n°5).
@@ -34,6 +35,21 @@ export async function demanderReinitialisation(event: H3Event, email: string) {
   // Un compte suspendu ou révoqué ne se réactive pas par ce chemin.
   if (!compte || compte.status !== 'active') {
     await audit(event, 'password.reset.requested', 'admin_user', compte?.id ?? null, { email, envoye: false }, null)
+    return
+  }
+
+  // Limites par adresse puis globale. Au-delà, rien ne part mais la réponse au client ne
+  // change pas : un 429 ici révélerait que l'adresse a un compte. Seules les demandes
+  // acceptées sont comptées, pour que le titulaire retrouve l'accès dès la fenêtre passée.
+  const parEmail = await limiter('reset-email', email, LIMITES.resetEmail)
+  if (!parEmail.ok) {
+    await audit(event, 'password.reset.throttled', 'admin_user', compte.id, { regle: 'email' }, null)
+    return
+  }
+  const global = await limiter('reset-global', '*', LIMITES.resetGlobal)
+  if (!global.ok) {
+    await audit(event, 'password.reset.throttled', 'admin_user', compte.id, { regle: 'global' }, null)
+    console.warn('[reset] plafond global atteint : envois de réinitialisation suspendus pour l’heure')
     return
   }
 

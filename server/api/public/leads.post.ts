@@ -9,6 +9,7 @@ import { envoyerRapport } from '../../utils/email'
 import { envoyerCapi } from '../../utils/capi'
 import { envoyerGa4 } from '../../utils/ga4'
 import { reportByToken } from '../../utils/report'
+import { LIMITES, ipClient, limiter, refusTropDeRequetes } from '../../utils/limites'
 
 /**
  * POST /api/public/leads — P10. Rapproche un contact, ouvre un rapport et calcule la
@@ -50,6 +51,13 @@ export default defineEventHandler(async (event) => {
   }
   const b = parsed.data
   const emailNorm = b.email.toLowerCase()
+
+  // Limite par IP, avant toute écriture. Les refus sont comptés : une IP qui insiste reste bloquée.
+  const parIp = await limiter('leads-ip', ipClient(event), LIMITES.leadsIp, { compterRefus: true })
+  if (!parIp.ok) {
+    await audit(event, 'lead.throttled', 'contact', null, { regle: 'ip' }, null)
+    throw refusTropDeRequetes(event, parIp.retryAfter)
+  }
 
   const session = await requireSession(event)
   const p = await participationByToken(event, b.participationToken, session.id)
@@ -223,8 +231,22 @@ export default defineEventHandler(async (event) => {
 
   // Envoi du rapport : PDF joint, lien vers P12. Un échec d'envoi ne bloque pas la
   // remise du rapport en ligne, il est journalisé dans `notification`.
+  // Au-delà des limites par destinataire ou globale, le rapport reste consultable en ligne
+  // (la page de confirmation le propose quand l'email n'est pas parti), mais rien n'est envoyé :
+  // le formulaire ne doit pas servir à inonder une adresse tierce.
   let email: { sent: boolean; to: string; error?: string } = { sent: false, to: emailNorm }
-  if (!out.rejoue) {
+  let envoiAutorise = !out.rejoue
+  if (envoiAutorise) {
+    const parEmail = await limiter('leads-email', emailNorm, LIMITES.leadsEmail)
+    const global = parEmail.ok ? await limiter('leads-global', '*', LIMITES.leadsGlobal) : null
+    if (!parEmail.ok || !global?.ok) {
+      envoiAutorise = false
+      const regle = parEmail.ok ? 'global' : 'email'
+      await audit(event, 'lead.email.throttled', 'report', out.reportId, { regle }, null)
+      if (regle === 'global') console.warn('[leads] plafond global atteint : envois de rapports suspendus pour l’heure')
+    }
+  }
+  if (envoiAutorise) {
     try {
       const rapport = await reportByToken(event, out.token)
       email = await envoyerRapport(rapport, out.token, out.reportId)

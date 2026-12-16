@@ -63,6 +63,10 @@ const acc = await compte('POST', '/api/admin/invitations/accept', { token: token
 check('compte de test créé', acc.status === 200, JSON.stringify(acc.data?.data ?? acc.data))
 const userId = (await db.query(`select id from admin_user where email = $1`, [EMAIL])).rows[0]?.id
 
+// Compteurs de limitation remis à zéro : le test tourne depuis la même IP à chaque passe.
+const viderLimites = () => db.query(`delete from limite_requete where bucket in ('reset-ip', 'reset-email', 'reset-global')`)
+await viderLimites()
+
 // 1. Pas d'énumération de comptes : même réponse dans les deux cas.
 const inconnu = await session()('POST', '/api/admin/auth/reset', { email: `absent-${suffixe}@feexpay.me` })
 const connu = await session()('POST', '/api/admin/auth/reset', { email: EMAIL })
@@ -74,6 +78,12 @@ const demandes = await db.query(`select id, used_at from admin_password_reset wh
 check('une demande ouverte en base pour le compte connu', demandes.rows.length === 1)
 check('aucune demande pour l’adresse inconnue', (await db.query(`select count(*)::int c from admin_password_reset p join admin_user u on u.id = p.admin_user_id where u.email like $1`, [`absent-${suffixe}%`])).rows[0].c === 0)
 check('envoi journalisé dans notification', (await db.query(`select count(*)::int c from notification where admin_password_reset_id = $1`, [demandes.rows[0].id])).rows[0].c === 1)
+
+// 1 bis. Délai par adresse : une seconde demande immédiate ne crée rien, même réponse.
+const tropTot = await session()('POST', '/api/admin/auth/reset', { email: EMAIL })
+check('seconde demande immédiate → 200, réponse inchangée', tropTot.status === 200 && tropTot.data?.message === connu.data?.message)
+check('aucune nouvelle demande créée pendant le délai', (await db.query(`select count(*)::int c from admin_password_reset where admin_user_id = $1`, [userId])).rows[0].c === 1)
+await db.query(`delete from limite_requete where bucket = 'reset-email' and cle = $1`, [EMAIL])
 
 // 2. Une nouvelle demande périme la précédente.
 const jeton1 = randomBytes(32).toString('base64url')
@@ -152,6 +162,14 @@ await session()('POST', '/api/admin/auth/reset', { email: EMAIL })
 check('compte suspendu : aucune demande créée', (await db.query(`select count(*)::int c from admin_password_reset where admin_user_id = $1`, [userId])).rows[0].c === avantSuspension)
 
 check('journal d’audit alimenté', (await db.query(`select count(*)::int c from audit_log where target_id = $1 and action like 'password.reset%'`, [userId])).rows[0].c >= 3)
+
+// 6. Limite par IP : cinq demandes par quart d'heure, la sixième est refusée en 429,
+// quelle que soit l'adresse visée.
+await viderLimites()
+for (let i = 0; i < 5; i++) await session()('POST', '/api/admin/auth/reset', { email: `absent-${suffixe}-${i}@feexpay.me` })
+const bloque = await session()('POST', '/api/admin/auth/reset', { email: `absent-${suffixe}-x@feexpay.me` })
+check('sixième demande depuis la même IP → 429', bloque.status === 429, bloque.data?.data?.code)
+await viderLimites()
 
 // --- Nettoyage : la ligne admin_user reste, révoquée. `audit_log` est immuable et
 // référence l'acteur : sa suppression est refusée par le trigger (même choix qu'api-admin).

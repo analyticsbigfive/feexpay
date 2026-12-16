@@ -5,6 +5,10 @@
  *   nvm use 22 && pnpm test:leads
  *
  * Écrit dans la base pointée par DATABASE_URL — ne pas exécuter sur la prod.
+ *
+ * Une passe soumet sept formulaires depuis la même IP ; la limite est de vingt par heure
+ * (LIMITES.leadsIp). Au-delà de deux passes dans l'heure, vider les compteurs :
+ *   delete from limite_requete where bucket like 'leads-%';
  */
 const BASE = process.env.APP_BASE_URL ?? 'http://localhost:3000'
 let cookie = ''

@@ -100,6 +100,58 @@ server {
 
 Les en-têtes de sécurité (HSTS, CSP…) sont posés par l'application : ne pas les doubler.
 
+#### Limitation de fréquence sur les routes qui envoient des emails
+
+L'application limite déjà les demandes (table `limite_requete`, `server/utils/limites.ts`).
+nginx ajoute une limite en amont, pour que les rafales n'atteignent ni le conteneur ni la
+base. Mis en place après les demandes de réinitialisation répétées du 14 décembre 2026.
+
+Dans `/etc/nginx/nginx.conf`, bloc `http { … }` :
+
+```nginx
+# 10 requêtes par minute et par IP sur les routes d'authentification admin.
+limit_req_zone $binary_remote_addr zone=radar_auth:10m rate=10r/m;
+limit_req_status 429;
+```
+
+Dans le `server { … }` de radar.feexpay.me, avant `location /`. Seules la connexion, la
+réinitialisation et le second facteur sont visés : `/api/admin/auth/me` est appelé à chaque
+navigation et ne doit pas tomber sous cette limite.
+
+```nginx
+location ~ ^/api/admin/auth/(login|reset|2fa/) {
+    limit_req zone=radar_auth burst=5 nodelay;
+    proxy_pass http://127.0.0.1:7000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+Les deux formulaires publics qui envoient un email (rapport, demande de suppression) ont
+leur propre zone. Dans `http { … }` :
+
+```nginx
+limit_req_zone $binary_remote_addr zone=radar_emails_publics:10m rate=6r/m;
+```
+
+Dans le `server { … }`, à côté du bloc précédent :
+
+```nginx
+location ~ ^/api/public/(leads|deletions)$ {
+    limit_req zone=radar_emails_publics burst=10 nodelay;
+    proxy_pass http://127.0.0.1:7000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+Puis `sudo nginx -t && sudo systemctl reload nginx`. Les refus apparaissent dans
+`/var/log/nginx/error.log` (« limiting requests »).
+
 ### Le `.env`
 
 - `DATABASE_URL` : chaîne du **pooler Supavisor en mode session** (port 5432), prise dans

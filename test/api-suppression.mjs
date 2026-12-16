@@ -48,6 +48,9 @@ const rapport = (await db.query(
 await db.query(`insert into prospect_note (contact_id, author_id, texte) values ($1, (select id from admin_user where role='admin' limit 1), 'note de test')`, [contact.id])
 check('contact de test créé, avec rapport et note', Boolean(contact.id && rapport.id))
 
+// Compteurs de limitation remis à zéro : le test tourne depuis la même IP à chaque passe.
+await db.query(`delete from limite_requete where bucket like 'suppression-%'`)
+
 // 1. Pas d'énumération : même réponse pour une adresse connue et une inconnue.
 const inconnu = await session()('POST', '/api/public/deletions', { email: `absent-${suffixe}@exemple.ci` })
 const connu = await session()('POST', '/api/public/deletions', { email: EMAIL })
